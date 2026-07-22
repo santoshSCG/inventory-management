@@ -2,7 +2,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
+from datetime import date, timedelta
+import uuid
 from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders
+
+# In-memory store for restocking orders (resets on server restart)
+restocking_orders: list = []
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -89,6 +94,28 @@ class DemandForecast(BaseModel):
     forecasted_demand: int
     trend: str
     period: str
+    unit_cost: Optional[float] = None
+    lead_time_days: Optional[int] = None
+    suggested_restock_qty: Optional[int] = None
+
+class RestockingOrderItem(BaseModel):
+    sku: str
+    name: str
+    quantity: int
+    unit_cost: float
+    lead_time_days: int
+
+class RestockingOrder(BaseModel):
+    id: str
+    order_number: str
+    order_date: str
+    estimated_delivery: str
+    items: List[RestockingOrderItem]
+    total_cost: float
+    status: str
+
+class PlaceRestockingOrderRequest(BaseModel):
+    items: List[RestockingOrderItem]
 
 class BacklogItem(BaseModel):
     id: str
@@ -303,6 +330,35 @@ def get_monthly_trends():
     result = list(months.values())
     result.sort(key=lambda x: x['month'])
     return result
+
+@app.get("/api/restocking-orders", response_model=List[RestockingOrder])
+def get_restocking_orders():
+    """Get all submitted restocking orders"""
+    return restocking_orders
+
+@app.post("/api/restocking-orders", response_model=RestockingOrder)
+def place_restocking_order(request: PlaceRestockingOrderRequest):
+    """Submit a new restocking order"""
+    if not request.items:
+        raise HTTPException(status_code=400, detail="Order must contain at least one item")
+
+    today = date.today()
+    # Delivery date = today + max lead time across all items
+    max_lead_time = max(item.lead_time_days for item in request.items)
+    estimated_delivery = today + timedelta(days=max_lead_time)
+
+    order_num = len(restocking_orders) + 1
+    new_order = {
+        "id": str(uuid.uuid4()),
+        "order_number": f"RST-{order_num:04d}",
+        "order_date": today.isoformat(),
+        "estimated_delivery": estimated_delivery.isoformat(),
+        "items": [item.model_dump() for item in request.items],
+        "total_cost": round(sum(item.quantity * item.unit_cost for item in request.items), 2),
+        "status": "Submitted"
+    }
+    restocking_orders.append(new_order)
+    return new_order
 
 if __name__ == "__main__":
     import uvicorn
